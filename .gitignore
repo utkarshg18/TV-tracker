@@ -1,0 +1,19 @@
+# Only the app itself goes to GitHub (the repo is public).
+# Everything else in this folder is ignored by default.
+/*
+
+!/.gitignore
+!/.nojekyll
+!/README.md
+!/index.html
+!/manifest.json
+!/sw.js
+!/generate-icons.js
+!/css/
+!/js/
+!/icons/
+
+# Never commit personal data, even if it lands inside an allowed folder
+tvtime-data/
+*.zip
+*backup*.json
