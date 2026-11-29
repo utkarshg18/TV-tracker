@@ -433,6 +433,8 @@ img { display: block; }
 .profile-avatar svg { width: 34px; height: 34px; }
 .profile-banner h1 { font-size: 1.35rem; font-weight: 800; flex: 1; }
 .profile-banner p { font-size: .85rem; color: var(--text2); }
+.profile-banner .sync-chip { font-size: .78rem; color: var(--text2); margin-top: 2px; cursor: pointer; }
+.profile-banner .sync-chip.error { color: var(--danger); font-weight: 700; }
 .profile-banner .btn-icon { position: absolute; top: calc(8px + var(--safe-top)); right: 8px; }
 
 .stat-tiles { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 4px; scrollbar-width: none; }

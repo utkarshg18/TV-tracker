@@ -6,7 +6,7 @@
    background so the next load gets the new version).
    ============================================================ */
 
-const CACHE = 'tvtracker-v4';
+const CACHE = 'tvtracker-v5';
 const SHELL = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const SHELL = [
   './js/tmdb.js',
   './js/progress.js',
   './js/library.js',
+  './js/sync.js',
   './js/utils.js',
   './js/ui/icons.js',
   './js/ui/components.js',

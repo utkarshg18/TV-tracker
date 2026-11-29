@@ -23,6 +23,7 @@ import { renderStats }    from './ui/stats.js';
 import { renderSettings } from './ui/settings.js';
 import { renderTVTimeImport } from './ui/tvtime.js';
 import { openDB }         from './db.js';
+import { initSync }       from './sync.js';
 
 const view = document.getElementById('view');
 const navBtns = document.querySelectorAll('.nav-btn');
@@ -110,4 +111,18 @@ export function toast(msg) {
     navigator.serviceWorker.register('./sw.js').catch(console.error);
   }
   route(location.hash || '#shows');
+
+  // Sync with the private GitHub repo (if set up). When another device's
+  // changes arrive, redraw the current page — unless you're typing or a
+  // sheet is open, in which case it refreshes next time you navigate.
+  window.addEventListener('tvtracker:synced', () => {
+    const busy = document.querySelector('.modal-overlay') ||
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    if (!busy) {
+      const y = window.scrollY;
+      route(location.hash);
+      requestAnimationFrame(() => window.scrollTo(0, y));
+    }
+  });
+  initSync();
 })();

@@ -7,9 +7,15 @@ import { toast } from '../app.js';
 
 import { esc } from '../utils.js';
 import { subHeader, wireBack } from './components.js';
+import { getSyncConfig, connectSync, disconnectSync, syncNow, onSyncStatus, ago } from '../sync.js';
+
+let unsubscribeSync = null;
 
 export async function renderSettings(el) {
+  unsubscribeSync?.();
   const apiKey = await getSetting('tmdbApiKey') || '';
+  const syncCfg = await getSyncConfig();
+  const syncRepo = (await getSetting('syncRepo')) || '';
   const lastExport = await getSetting('lastExport');
   const daysSince = lastExport
     ? Math.floor((Date.now() - new Date(lastExport)) / 86400000)
@@ -36,6 +42,43 @@ export async function renderSettings(el) {
         Get a free key at <strong>themoviedb.org → Settings → API</strong>.
         It's stored only on this device.
       </p>
+    </div>
+
+    <div class="settings-section" id="sync-section">
+      <h2>Sync across devices</h2>
+      ${syncCfg ? `
+        <p class="text-sm" style="margin-bottom:4px">Synced with <strong>${esc(syncCfg.repo)}</strong> (private GitHub repository)</p>
+        <p class="text-sm text-muted" id="sync-status">…</p>
+        <div class="btn-row mt-12">
+          <button class="btn btn-primary" id="btn-sync-now">Sync now</button>
+          <button class="btn btn-secondary" id="btn-sync-off">Disconnect</button>
+        </div>
+        <p class="text-xs text-muted mt-8">Changes upload a few seconds after you make them, and every device downloads the latest copy when the app opens.</p>`
+      : `
+        <p class="text-sm text-muted" style="margin-bottom:12px">
+          Keep the same shows, episodes and movies on your phone and PC, using a
+          <strong>private</strong> GitHub repository. Set this up on each device.
+        </p>
+        <details style="margin-bottom:12px">
+          <summary class="text-sm fw-bold" style="cursor:pointer">How to set it up (2 minutes)</summary>
+          <ol class="text-sm text-muted" style="margin:8px 0 0 18px;line-height:1.7">
+            <li>On github.com click <b>+ → New repository</b>, name it e.g. <code>tv-tracker-data</code>, choose <b>Private</b>, create.</li>
+            <li>Go to <b>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</b>.</li>
+            <li>Repository access: <b>Only select repositories</b> → your data repository.</li>
+            <li>Permissions → Repository permissions → <b>Contents: Read and write</b>. Generate, then copy the token.</li>
+            <li>Paste both below and tap <b>Connect</b>. Do the same on your other devices.</li>
+          </ol>
+        </details>
+        <div class="input-wrap">
+          <label>Private repository</label>
+          <input class="text-input" id="sync-repo" value="${esc(syncRepo)}" placeholder="your-username/tv-tracker-data" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="input-wrap">
+          <label>GitHub token</label>
+          <input type="password" class="text-input" id="sync-token" placeholder="github_pat_…" autocomplete="off">
+        </div>
+        <button class="btn btn-primary" id="btn-sync-connect">Connect</button>
+        <p class="text-xs text-muted mt-8">The token stays on this device and is never included in backups. Only your library is synced — not your TMDB key.</p>`}
     </div>
 
     <div class="settings-section">
@@ -71,11 +114,49 @@ export async function renderSettings(el) {
     </div>
 
     <div class="section-pad" style="color:var(--text3);font-size:.75rem;text-align:center">
-      TV Tracker · All data stored locally · No account needed
+      TV Tracker · ${syncCfg ? 'Synced with your private GitHub repository' : 'All data stored on this device'}
     </div>
   `;
 
   wireBack(el, '#profile');
+
+  // ---- Sync ----
+  const statusEl = el.querySelector('#sync-status');
+  if (statusEl) {
+    unsubscribeSync = onSyncStatus(s => {
+      if (!statusEl.isConnected) return;
+      statusEl.style.color = s.state === 'error' ? 'var(--danger)' : '';
+      statusEl.textContent =
+        s.state === 'syncing' ? 'Syncing…' :
+        s.state === 'offline' ? 'Offline — will sync when you are back online' :
+        s.state === 'error' ? `Sync failed: ${s.message}` :
+        s.state === 'ok' ? `Last synced ${ago(s.at)}` : '';
+    });
+  }
+  el.querySelector('#btn-sync-now')?.addEventListener('click', () => syncNow());
+  el.querySelector('#btn-sync-off')?.addEventListener('click', async () => {
+    if (!confirm('Stop syncing on this device? Your data stays here and in the GitHub repository.')) return;
+    await disconnectSync();
+    toast('Sync turned off on this device');
+    renderSettings(el);
+  });
+  el.querySelector('#btn-sync-connect')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    const repo = el.querySelector('#sync-repo').value;
+    const token = el.querySelector('#sync-token').value;
+    if (!repo.trim() || !token.trim()) { toast('Enter the repository and the token'); return; }
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+    try {
+      await connectSync(repo, token);
+      toast('Connected — syncing');
+      renderSettings(el);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = 'Connect';
+      alert(`Couldn't connect: ${err.message}`);
+    }
+  });
 
   el.querySelector('#save-key')?.addEventListener('click', async () => {
     const key = el.querySelector('#api-key').value.trim();
@@ -99,7 +180,9 @@ export async function renderSettings(el) {
   });
 
   el.querySelector('#btn-clear')?.addEventListener('click', async () => {
-    if (!confirm('Delete ALL data? This cannot be undone.')) return;
+    if (!confirm(syncCfg
+      ? 'Delete ALL data? Sync is on, so this also deletes it on your other devices and in your GitHub data repository.'
+      : 'Delete ALL data? This cannot be undone.')) return;
     if (!confirm('Are you sure? All shows, movies, and watched history will be deleted.')) return;
     // Re-use importAll replace with empty data to clear
     await importAll({ media: [], episodes: [], settings: [] }, 'replace');

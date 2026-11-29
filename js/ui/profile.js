@@ -8,6 +8,9 @@ import { imgUrl } from '../tmdb.js';
 import { icons } from './icons.js';
 import { posterTile, sectionHead, wireNav } from './components.js';
 import { computeStats, splitTime } from './stats.js';
+import { onSyncStatus, ago } from '../sync.js';
+
+let unsubscribeSync = null;
 
 export const LISTS = {
   watching:          { title: 'Watching',         filter: m => m.type === 'tv' && m.status === 'watching' },
@@ -60,6 +63,7 @@ export async function renderProfile(el) {
       <div>
         <h1>My TV</h1>
         <p>${s.shows} show${s.shows === 1 ? '' : 's'} · ${s.movies} movie${s.movies === 1 ? '' : 's'}</p>
+        <p class="sync-chip" data-nav="#settings" id="sync-chip"></p>
       </div>
       <button class="btn btn-icon" data-nav="#settings" aria-label="Settings">${icons.gear}</button>
     </div>
@@ -92,4 +96,17 @@ export async function renderProfile(el) {
     <div style="height:8px"></div>`;
 
   wireNav(el);
+
+  const chip = el.querySelector('#sync-chip');
+  unsubscribeSync?.();
+  unsubscribeSync = onSyncStatus(st => {
+    if (!chip.isConnected) return;
+    chip.className = 'sync-chip' + (st.state === 'error' ? ' error' : '');
+    chip.textContent =
+      st.state === 'off' ? 'Sync across devices: off' :
+      st.state === 'syncing' ? '☁ Syncing…' :
+      st.state === 'offline' ? '☁ Offline' :
+      st.state === 'error' ? '⚠ Sync problem — tap to fix' :
+      `☁ Synced ${ago(st.at)}`;
+  });
 }
