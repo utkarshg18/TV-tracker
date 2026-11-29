@@ -123,24 +123,35 @@ async function startImport(el) {
   }
   if (movieFile) {
     const allMovieRows = parseCSV(await movieFile.text());
-    // This file has mixed types — filter to movies only and group by title,
-    // keeping every distinct watch date so rewatches aren't lost
+    // This file mixes several row types per movie (column "type"):
+    //   watch / rewatch  → a viewing (date = created_at)
+    //   follow / towatch → added to a list, NOT a viewing
+    //   rewatch_count    → a counter row (means it was watched, no date)
+    // Group by title; only real viewings become watch dates.
     const byName = new Map();
     for (const r of allMovieRows) {
       const name = r['movie_name'] || '';
       if (!name || r['entity_type'] !== 'movie') continue;
-      if (!byName.has(name)) byName.set(name, { ...r, _watchDates: [] });
-      const d = parseDate(r['watch_date'] || r['created_at']);
+      if (!byName.has(name)) byName.set(name, { ...r, _watchDates: [], _watched: false });
       const entry = byName.get(name);
-      if (d && !entry._watchDates.includes(d)) entry._watchDates.push(d);
+      const type = (r['type'] || '').toLowerCase();
+      if (type === 'watch' || type === 'rewatch' || (!type && r['watch_date'])) {
+        entry._watched = true;
+        const d = parseDate(r['watch_date'] || r['created_at']);
+        if (d && !entry._watchDates.includes(d)) entry._watchDates.push(d);
+      } else if (type === 'rewatch_count') {
+        entry._watched = true;
+      }
     }
     for (const row of byName.values()) {
       row._watchDates.sort();
       movieRows.push(row);
     }
+    const watchedN = movieRows.filter(r => r._watched).length;
     const rewatched = movieRows.filter(r => r._watchDates.length > 1).length;
-    logLine(`🎬 Movie file: ${movieRows.length} unique movies` +
-      (rewatched ? ` (${rewatched} watched more than once)` : ''), 'ok');
+    logLine(`🎬 Movie file: ${movieRows.length} unique movies — ${watchedN} watched` +
+      (rewatched ? ` (${rewatched} more than once)` : '') +
+      `, ${movieRows.length - watchedN} on your watch list`, 'ok');
   }
 
   // ── 2. Build show map: TVDB ID → { name, episodes[], watchedAt } ──
@@ -299,7 +310,8 @@ async function startImport(el) {
           title: tmdbMovie.title,
           year: Number((tmdbMovie.release_date || '').slice(0, 4)) || null,
           posterPath: tmdbMovie.poster_path || null,
-          status: 'watched',
+          backdropPath: tmdbMovie.backdrop_path || null,
+          status: row._watched === false ? 'watchlist' : 'watched',
           rating: null,
           notes: '',
           addedAt: new Date().toISOString(),
@@ -412,7 +424,7 @@ function renderUnmatched(el, unmatched) {
                   title: rb.dataset.name,
                   year: Number(rb.dataset.year) || null,
                   posterPath: rb.dataset.poster || null,
-                  status: 'watched', rating: null, notes: '',
+                  status: uitem.row?._watched === false ? 'watchlist' : 'watched', rating: null, notes: '',
                   addedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
                   ...watchFields(uitem.row || {}), runtime: null,
                 });
@@ -463,14 +475,18 @@ function regularCount(episodes) {
   return deduplicateEpisodes(episodes).filter(ep => ep.season > 0).length;
 }
 
+// One record per episode, keeping the EARLIEST watch date (the export also
+// contains a row for every rewatch, which would otherwise win at random)
 function deduplicateEpisodes(episodes) {
-  const seen = new Set();
-  return episodes.filter(ep => {
+  const byKey = new Map();
+  for (const ep of episodes) {
     const key = `${ep.season}:${ep.episode}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const cur = byKey.get(key);
+    const d = parseDate(ep.watchedAt);
+    if (!cur) byKey.set(key, { ...ep, _d: d });
+    else if (d && (!cur._d || d < cur._d)) byKey.set(key, { ...ep, _d: d });
+  }
+  return [...byKey.values()];
 }
 
 // RFC 4180-style parser: quoted fields may contain commas, "" escapes and
