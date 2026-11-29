@@ -9,13 +9,34 @@ import {
   putEpisodes, deleteEpisode, deleteEpisodesForMedia,
 } from '../db.js';
 import { airedBySeason } from '../progress.js';
-import { addShow, syncShow, findNextEpisode, epId } from '../library.js';
+import {
+  addShow, syncShow, findNextEpisode, epId,
+  rewatchSet, timesWatched, startRewatch, stopRewatch, markRewatched,
+} from '../library.js';
 import { toast, navigate, replaceHash } from '../app.js';
 import { esc, localDate } from '../utils.js';
 import { icons } from './icons.js';
 import { epCode, fmtDate, relativeDay, sectionLabel, wireBack, sheet } from './components.js';
 
 const STATUS_LABELS = { watching: 'Watching', watchlist: 'Plan to watch', finished: 'Finished', dropped: 'Dropped' };
+
+// While rewatching, checks/counts/watch-next follow the rewatch progress
+const rewatching = st => !!st.item?.rewatch;
+const activeSet = st => (rewatching(st) ? rewatchSet(st.item) : st.watched);
+// Times watched, using this page's own watched episodes (the stored count
+// may not have refreshed yet)
+const timesOf = st => st.item?.timesWatched || (st.watched.size ? 1 : timesWatched(st.item));
+
+function heroSub(st) {
+  const years = (st.show.first_air_date || '').slice(0, 4);
+  const network = st.show.networks?.[0]?.name;
+  const n = st.item ? timesOf(st) : 0;
+  return [years, network].filter(Boolean).map(esc).join(' · ') + (n > 1 ? ` · Watched ${n}×` : '');
+}
+function updateHero(st) {
+  const sub = st.el.querySelector('.hero-sub');
+  if (sub) sub.innerHTML = heroSub(st);
+}
 
 export async function renderShow(el, showId, tab) {
   el.innerHTML = `
@@ -45,8 +66,6 @@ export async function renderShow(el, showId, tab) {
   };
   if (item) syncShow(item, show).catch(() => {}); // keep stored progress fresh
 
-  const years = (show.first_air_date || '').slice(0, 4);
-  const network = show.networks?.[0]?.name;
   const backdrop = imgUrl(show.backdrop_path, 'w780') || imgUrl(show.poster_path, 'w780');
 
   el.innerHTML = `
@@ -58,7 +77,7 @@ export async function renderShow(el, showId, tab) {
       </div>
       <div class="hero-text">
         <div class="hero-title">${esc(show.name)}</div>
-        <div class="hero-sub">${[years, network].filter(Boolean).map(esc).join(' · ')}</div>
+        <div class="hero-sub">${heroSub(st)}</div>
       </div>
       ${show.vote_average ? `<div class="hero-rating">${icons.star}${show.vote_average.toFixed(1)}</div>` : ''}
     </div>
@@ -88,8 +107,15 @@ function drawEpisodes(st, body) {
   const seasons = (st.show.seasons || []).filter(s => s.season_number > 0);
   const aired = new Map(airedBySeason(st.show).map(s => [s.season, s.aired]));
 
+  const rw = rewatching(st);
   body.innerHTML = `
-    ${sectionLabel('Watch next')}
+    ${rw ? `
+      <div class="rewatch-banner">
+        ${icons.rewatch}
+        <div><b>Rewatch #${timesOf(st) + 1}</b><span id="rw-progress"></span></div>
+        <button class="btn btn-sm btn-outline" data-stoprw>Stop</button>
+      </div>` : ''}
+    ${sectionLabel(rw ? 'Rewatch next' : 'Watch next')}
     <div id="next-wrap"></div>
     <div class="all-eps-row">
       <span class="section-label">All episodes</span>
@@ -114,6 +140,7 @@ function drawEpisodes(st, body) {
   paint(st);
 
   body.querySelector('[data-allcheck]').onclick = () => toggleAll(st);
+  body.querySelector('[data-stoprw]')?.addEventListener('click', () => endRewatch(st));
 
   body.querySelectorAll('.season-card').forEach(card => {
     const n = Number(card.dataset.season);
@@ -130,7 +157,7 @@ async function drawNext(st) {
   const wrap = st.el.querySelector('#next-wrap');
   if (!wrap) return;
   const total = [...st.aired.values()].reduce((a, b) => a + b, 0);
-  const { next } = findNextEpisode(st.show, st.watched);
+  const { next } = findNextEpisode(st.show, activeSet(st));
 
   if (!total) {
     const na = st.show.next_episode_to_air;
@@ -138,7 +165,10 @@ async function drawNext(st) {
     return;
   }
   if (!next) {
-    wrap.innerHTML = `<div class="next-card done"><span>That's all, folks! 🏁</span></div>`;
+    wrap.innerHTML = `
+      <div class="next-card done"><span>That's all, folks! 🏁</span></div>
+      ${st.item ? `<div class="action-bar"><button class="btn btn-primary" data-startrw>${icons.rewatch} Rewatch from the start</button></div>` : ''}`;
+    wrap.querySelector('[data-startrw]')?.addEventListener('click', () => beginRewatch(st));
     return;
   }
 
@@ -182,7 +212,7 @@ async function loadSeason(st, card, n) {
     list.querySelectorAll('[data-ep-check]').forEach(btn => {
       btn.onclick = () => {
         const [s, e] = btn.closest('.ep-row').dataset.ep.split(':').map(Number);
-        setWatched(st, [[s, e]], !st.watched.has(epId(st.show.id, s, e)));
+        setWatched(st, [[s, e]], !activeSet(st).has(epId(st.show.id, s, e)));
       };
     });
     paint(st);
@@ -191,15 +221,17 @@ async function loadSeason(st, card, n) {
   }
 }
 
-// Update every count, bar and check on the tab from st.watched
+// Update every count, bar and check on the tab (from the rewatch progress
+// while rewatching, otherwise from the watched episodes)
 function paint(st) {
   const id = st.show.id;
+  const set = activeSet(st);
   let allAired = 0, allWatched = 0;
   st.el.querySelectorAll('.season-card').forEach(card => {
     const n = Number(card.dataset.season);
     const aired = st.aired.get(n) || 0;
     let w = 0;
-    for (let e = 1; e <= aired; e++) if (st.watched.has(epId(id, n, e))) w++;
+    for (let e = 1; e <= aired; e++) if (set.has(epId(id, n, e))) w++;
     allAired += aired; allWatched += w;
     const total = st.seasonMeta.get(n)?.episode_count || aired;
     card.querySelector('.count').textContent = aired ? `${w}/${aired}` : (total ? `0/${total}` : '');
@@ -210,13 +242,15 @@ function paint(st) {
   });
   st.el.querySelectorAll('.ep-row[data-ep]').forEach(row => {
     const [s, e] = row.dataset.ep.split(':');
-    row.querySelector('.check-btn')?.classList.toggle('done', st.watched.has(epId(id, s, e)));
+    row.querySelector('.check-btn')?.classList.toggle('done', set.has(epId(id, s, e)));
   });
   const all = st.el.querySelector('[data-allcheck]');
   if (all) {
     all.classList.toggle('done', allAired > 0 && allWatched === allAired);
     all.disabled = allAired === 0;
   }
+  const prog = st.el.querySelector('#rw-progress');
+  if (prog) prog.textContent = `${allWatched} of ${allAired} episodes`;
 }
 
 // pairs: [[season, episode], ...]
@@ -227,6 +261,22 @@ async function setWatched(st, pairs, watched) {
     toast('Added to your shows');
   }
   if (!st.item) return;
+
+  if (rewatching(st)) {
+    const { completed } = await markRewatched(st.item, pairs, watched, show);
+    // A rewatched episode that was never watched before is now watched too
+    pairs.forEach(([s, e]) => { if (watched) st.watched.add(epId(show.id, s, e)); });
+    if (completed) {
+      toast(`Rewatch complete 🎉 Watched ${timesOf(st)} times`);
+      updateHero(st);
+      drawTab(st);
+    } else {
+      paint(st);
+      drawNext(st);
+    }
+    return;
+  }
+
   const mediaId = st.item.id;
   const now = new Date().toISOString();
 
@@ -262,14 +312,18 @@ function airedPairs(st, onlySeason = null) {
 
 function toggleSeason(st, n) {
   const pairs = airedPairs(st, n);
-  const allDone = pairs.length && pairs.every(([s, e]) => st.watched.has(epId(st.show.id, s, e)));
+  const set = activeSet(st);
+  const allDone = pairs.length && pairs.every(([s, e]) => set.has(epId(st.show.id, s, e)));
   setWatched(st, pairs, !allDone);
 }
 
 async function toggleAll(st) {
   const pairs = airedPairs(st);
-  const allDone = pairs.length && pairs.every(([s, e]) => st.watched.has(epId(st.show.id, s, e)));
-  if (allDone) {
+  const set = activeSet(st);
+  const allDone = pairs.length && pairs.every(([s, e]) => set.has(epId(st.show.id, s, e)));
+  if (rewatching(st)) {
+    await setWatched(st, pairs, !allDone);
+  } else if (allDone) {
     if (!confirm('Mark every episode as unwatched?')) return;
     await unwatchAll(st);
   } else {
@@ -282,7 +336,28 @@ async function unwatchAll(st) {
   if (!st.item) return;
   await deleteEpisodesForMedia(st.item.id);
   st.watched.clear();
+  st.item.rewatch = null;
   await syncShow(st.item, st.show);
+  drawTab(st);
+}
+
+async function beginRewatch(st) {
+  if (!st.item) return;
+  const { next } = findNextEpisode(st.show, st.watched);
+  if (next && !confirm("You haven't finished watching this show yet. Start a rewatch from S01E01 anyway?")) return;
+  if (!st.item.timesWatched) st.item.timesWatched = timesOf(st); // lock in the current count
+  await startRewatch(st.item, st.show);
+  toast(`Rewatch #${timesOf(st) + 1} started`);
+  st.tab = 'episodes';
+  replaceHash(`#show/${st.show.id}/episodes`);
+  drawTab(st);
+}
+
+async function endRewatch(st) {
+  const done = st.item?.rewatch?.done?.length || 0;
+  if (done && !confirm(`Stop this rewatch? The ${done} episode${done === 1 ? '' : 's'} you rewatched still count towards your watch time.`)) return;
+  await stopRewatch(st.item, st.show);
+  toast('Rewatch stopped');
   drawTab(st);
 }
 
@@ -311,6 +386,26 @@ function drawAbout(st, body) {
       <div class="star-row">${[1,2,3,4,5,6,7,8,9,10].map(n =>
         `<span class="star${item?.rating >= n ? ' on' : ''}" data-v="${n}" role="button" aria-label="${n} out of 10">★</span>`).join('')}</div>
     </div>
+
+    ${item && st.watched.size ? `
+    <div class="about-block">
+      <h3>Rewatch</h3>
+      <div class="stepper-row">
+        <span>Times watched</span>
+        <div class="stepper">
+          <button data-tw="-1" aria-label="Fewer">−</button>
+          <b data-tw-value>${timesOf(st)}</b>
+          <button data-tw="1" aria-label="More">+</button>
+        </div>
+      </div>
+      ${rewatching(st)
+        ? `<p class="text-sm text-muted mt-8">Rewatching now — rewatch #${timesOf(st) + 1}, ${rewatchSet(item).size} episode${rewatchSet(item).size === 1 ? '' : 's'} in.</p>
+           <div class="btn-row mt-8">
+             <button class="btn btn-sm btn-primary" data-goto-eps>Continue rewatch</button>
+             <button class="btn btn-sm btn-outline" data-stoprw>Stop rewatch</button>
+           </div>`
+        : `<button class="btn btn-sm btn-outline mt-8" data-startrw>${icons.rewatch} Start a rewatch</button>`}
+    </div>` : ''}
 
     <div class="about-block">
       <h3>Show info</h3>
@@ -341,6 +436,24 @@ function drawAbout(st, body) {
 
   body.querySelector('[data-notes]')?.addEventListener('click', () => notesSheet(st));
 
+  // Times watched: set it yourself (e.g. rewatches from before you tracked)
+  body.querySelectorAll('[data-tw]').forEach(b => {
+    b.onclick = async () => {
+      const n = Math.min(99, Math.max(1, timesOf(st) + Number(b.dataset.tw)));
+      st.item.timesWatched = n;
+      await putMedia(st.item);
+      body.querySelector('[data-tw-value]').textContent = n;
+      updateHero(st);
+    };
+  });
+  body.querySelector('[data-startrw]')?.addEventListener('click', () => beginRewatch(st));
+  body.querySelector('[data-stoprw]')?.addEventListener('click', () => endRewatch(st));
+  body.querySelector('[data-goto-eps]')?.addEventListener('click', () => {
+    st.tab = 'episodes';
+    replaceHash(`#show/${st.show.id}/episodes`);
+    drawTab(st);
+  });
+
   body.querySelectorAll('.star').forEach(star => {
     star.onclick = async () => {
       if (!st.item) st.item = await addShow(show, 'watchlist');
@@ -368,7 +481,10 @@ function notesSheet(st) {
 function showMenu(st) {
   const { overlay, close } = sheet('Options', `
     <div class="menu-list">
-      <button class="btn btn-secondary" data-a="all">Mark all aired as watched</button>
+      ${st.item && st.watched.size ? (rewatching(st)
+        ? `<button class="btn btn-secondary" data-a="stoprw">Stop rewatch</button>`
+        : `<button class="btn btn-secondary" data-a="startrw">${icons.rewatch} Start a rewatch</button>`) : ''}
+      <button class="btn btn-secondary" data-a="all">${rewatching(st) ? 'Mark whole rewatch as done' : 'Mark all aired as watched'}</button>
       ${st.item ? `
         <button class="btn btn-secondary" data-a="none">Mark all as unwatched</button>
         <button class="btn btn-danger" data-a="remove">Remove from my shows</button>` : ''}
@@ -376,11 +492,16 @@ function showMenu(st) {
   overlay.querySelectorAll('[data-a]').forEach(b => {
     b.onclick = async () => {
       close();
-      if (b.dataset.a === 'all') {
+      if (b.dataset.a === 'startrw') {
+        await beginRewatch(st);
+      } else if (b.dataset.a === 'stoprw') {
+        await endRewatch(st);
+      } else if (b.dataset.a === 'all') {
         if (!st.aired) st.aired = new Map(airedBySeason(st.show).map(s => [s.season, s.aired]));
         const pairs = airedPairs(st);
+        const wasRewatch = rewatching(st);
         await setWatched(st, pairs, true);
-        toast(`Marked ${pairs.length} episodes watched`);
+        if (!wasRewatch) toast(`Marked ${pairs.length} episodes watched`);
         drawTab(st);
       } else if (b.dataset.a === 'none') {
         if (!confirm('Mark every episode as unwatched?')) return;

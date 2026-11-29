@@ -115,9 +115,9 @@ async function doExportJSON() {
     const fname = `tvtracker-backup-${new Date().toISOString().slice(0,10)}.json`;
     await shareOrDownload(blob, fname);
     await setSetting('lastExport', new Date().toISOString());
-    toast('Exported successfully');
+    toast('Backup saved');
   } catch (err) {
-    toast('Export failed: ' + err.message);
+    toast(err.name === 'AbortError' ? 'Export cancelled' : 'Export failed: ' + err.message);
   }
 }
 
@@ -138,9 +138,9 @@ async function doExportCSV() {
     const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     await shareOrDownload(blob, `tvtracker-history-${new Date().toISOString().slice(0,10)}.csv`);
-    toast('CSV exported');
+    toast('CSV saved');
   } catch (err) {
-    toast('CSV export failed: ' + err.message);
+    toast(err.name === 'AbortError' ? 'Export cancelled' : 'CSV export failed: ' + err.message);
   }
 }
 
@@ -166,16 +166,32 @@ async function doImport(mode, el) {
   input.click();
 }
 
+// Phones: open the share sheet (save to Drive, send to yourself…).
+// Computers: download the file. If sharing is refused — browsers only allow
+// it straight after a tap, and building the backup can take a moment — fall
+// back to a download instead of failing with "Permission denied".
+// Throws AbortError only if the user closed the share sheet themselves.
 async function shareOrDownload(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  if (navigator.share && navigator.canShare?.({ files: [new File([blob], filename)] })) {
-    await navigator.share({ files: [new File([blob], filename)], title: filename });
-  } else {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
+  const file = new File([blob], filename, { type: blob.type });
+  const isPhone = matchMedia('(pointer: coarse)').matches;
+
+  if (isPhone && navigator.share && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: filename });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') throw err; // user cancelled
+      // NotAllowedError etc. → download instead
+    }
   }
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 

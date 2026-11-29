@@ -84,6 +84,11 @@ export async function getWatchedEpisodes(mediaId) {
   return req2p(tx('episodes').index('mediaId').getAll(mediaId));
 }
 
+export async function getEpisode(id) {
+  await openDB();
+  return req2p(tx('episodes').get(id));
+}
+
 export async function putEpisode(ep) {
   await openDB();
   return req2p(tx('episodes', 'readwrite').put(ep));

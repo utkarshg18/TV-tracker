@@ -246,25 +246,21 @@ async function startImport(el) {
           addedAt: toISO(show.followedAt),
           updatedAt: new Date().toISOString(),
           watchedCount: regularCount(show.episodes),
+          ...(fullWatches(show.episodes) ? { timesWatched: fullWatches(show.episodes) } : {}),
           totalEpisodes: null, // fetched on demand
           runtime: null,
         });
       } else {
         // Update watched count on existing record
         existing.watchedCount = Math.max(existing.watchedCount || 0, regularCount(show.episodes));
+        const fw = fullWatches(show.episodes);
+        if (fw && fw > (existing.timesWatched || 1)) existing.timesWatched = fw;
         await putMedia(existing);
       }
 
       // Save episode watch records (deduplicated)
       if (show.episodes.length > 0) {
-        const epRecords = deduplicateEpisodes(show.episodes).map(ep => ({
-          id: `${mediaId}:${ep.season}:${ep.episode}`,
-          mediaId,
-          season: ep.season,
-          episode: ep.episode,
-          watchedAt: toISO(ep.watchedAt),
-        }));
-        await putEpisodes(epRecords);
+        await putEpisodes(episodeRecords(mediaId, show.episodes));
       }
 
       logLine(`✓ ${show.name} → ${tmdbShow.name} (${show.episodes.length} eps)`, 'ok');
@@ -407,15 +403,11 @@ function renderUnmatched(el, unmatched) {
                   status: 'watching', rating: null, notes: '',
                   addedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
                   watchedCount: regularCount(uitem.show?.episodes || []), totalEpisodes: null, runtime: null,
+                  ...(fullWatches(uitem.show?.episodes || []) ? { timesWatched: fullWatches(uitem.show.episodes) } : {}),
                 });
               }
               if (uitem.show?.episodes?.length) {
-                const eps = deduplicateEpisodes(uitem.show.episodes).map(ep => ({
-                  id: `${mediaId}:${ep.season}:${ep.episode}`,
-                  mediaId, season: ep.season, episode: ep.episode,
-                  watchedAt: toISO(ep.watchedAt),
-                }));
-                await putEpisodes(eps);
+                await putEpisodes(episodeRecords(mediaId, uitem.show.episodes));
               }
             } else {
               if (!existing) {
@@ -475,18 +467,45 @@ function regularCount(episodes) {
   return deduplicateEpisodes(episodes).filter(ep => ep.season > 0).length;
 }
 
-// One record per episode, keeping the EARLIEST watch date (the export also
-// contains a row for every rewatch, which would otherwise win at random)
+// One record per episode. The export has a row for every watch AND every
+// rewatch, so: watchedAt = the EARLIEST date, lastWatchedAt = the latest,
+// plays = how many times it was watched (distinct dates).
 function deduplicateEpisodes(episodes) {
   const byKey = new Map();
   for (const ep of episodes) {
     const key = `${ep.season}:${ep.episode}`;
-    const cur = byKey.get(key);
     const d = parseDate(ep.watchedAt);
-    if (!cur) byKey.set(key, { ...ep, _d: d });
-    else if (d && (!cur._d || d < cur._d)) byKey.set(key, { ...ep, _d: d });
+    if (!byKey.has(key)) byKey.set(key, { ...ep, _dates: new Set() });
+    if (d) byKey.get(key)._dates.add(d);
   }
-  return [...byKey.values()];
+  return [...byKey.values()].map(ep => {
+    const dates = [...ep._dates].sort();
+    return {
+      season: ep.season, episode: ep.episode,
+      watchedAt: dates[0] || ep.watchedAt,
+      lastWatchedAt: dates[dates.length - 1] || null,
+      plays: Math.max(1, dates.length),
+    };
+  });
+}
+
+// Full watch-throughs = the fewest times any watched (regular) episode was
+// played, e.g. every episode watched 5 times → 5. Returns null if just once.
+function fullWatches(episodes) {
+  const regular = deduplicateEpisodes(episodes).filter(ep => ep.season > 0);
+  if (!regular.length) return null;
+  const min = Math.min(...regular.map(ep => ep.plays));
+  return min > 1 ? min : null;
+}
+
+// Episode records to save for a show
+function episodeRecords(mediaId, episodes) {
+  return deduplicateEpisodes(episodes).map(ep => ({
+    id: `${mediaId}:${ep.season}:${ep.episode}`,
+    mediaId, season: ep.season, episode: ep.episode,
+    watchedAt: toISO(ep.watchedAt),
+    ...(ep.plays > 1 ? { plays: ep.plays, lastWatchedAt: ep.lastWatchedAt } : {}),
+  }));
 }
 
 // RFC 4180-style parser: quoted fields may contain commas, "" escapes and

@@ -71,11 +71,13 @@ async function drawWatchlist(body, shows, redraw) {
   const mode = (await getSetting('watchlistView')) || 'list';
   const recent = s => s.lastWatchedAt || s.updatedAt || '';
 
+  const active = s => s.status === 'watching' || s.status === 'watchlist';
+  // Shows being rewatched appear here whatever their status (e.g. Finished)
   const watchNext = shows
-    .filter(s => (s.status === 'watching' || s.status === 'watchlist') && s.watchedCount > 0 && s.next)
+    .filter(s => s.next && (s.rewatch || (active(s) && s.watchedCount > 0)))
     .sort((a, b) => recent(b).localeCompare(recent(a)));
   const notStarted = shows
-    .filter(s => (s.status === 'watching' || s.status === 'watchlist') && !(s.watchedCount > 0) && s.next)
+    .filter(s => s.next && !s.rewatch && active(s) && !(s.watchedCount > 0))
     .sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
 
   const note = syncNote(shows);
@@ -133,7 +135,7 @@ function list(items) {
     name: s.next.name,
     still: s.next.still,
     more: (s.remaining || 1) - 1,
-    tag: s.next.episode === 1 ? 'Premiere' : '',
+    tag: s.rewatch ? 'Rewatch' : (s.next.episode === 1 ? 'Premiere' : ''),
   })).join('')}</div>`;
 }
 

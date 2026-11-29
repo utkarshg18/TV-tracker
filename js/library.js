@@ -8,10 +8,15 @@
      remaining   aired episodes not yet watched
      nextAir     next episode to air { season, episode, name, airDate, still }
      backdropPath, network, showStatus, lastWatchedAt, progressSyncedAt
+     timesWatched  full watch-throughs (unset = 1 once anything is watched)
+     rewatch     { startedAt, done: [episode ids] } while rewatching, else null
+
+   Each watched episode record can have `plays` (times watched, default 1)
+   and `lastWatchedAt` (most recent play).
    ============================================================ */
 
 import { getShow, getSeason } from './tmdb.js';
-import { getMedia, putMedia, getWatchedEpisodes, putEpisode } from './db.js';
+import { getMedia, putMedia, getWatchedEpisodes, putEpisode, getEpisode } from './db.js';
 import { airedBySeason, applyShowProgress, regularWatchedCount } from './progress.js';
 
 const SYNC_MAX_AGE = 24 * 60 * 60 * 1000;
@@ -60,9 +65,13 @@ export async function syncShow(item, show = null) {
     name: na.name || '', airDate: na.air_date, still: na.still_path || null,
   } : null;
 
-  item.lastWatchedAt = eps.reduce((m, e) => (e.watchedAt && e.watchedAt > m ? e.watchedAt : m), '') || null;
+  item.lastWatchedAt = eps.reduce((m, e) => {
+    const t = e.lastWatchedAt || e.watchedAt;
+    return t && t > m ? t : m;
+  }, '') || null;
 
-  const { next, remaining } = findNextEpisode(show, ids);
+  // While rewatching, "next" follows the rewatch progress instead
+  const { next, remaining } = findNextEpisode(show, item.rewatch ? rewatchSet(item) : ids);
   item.remaining = remaining;
   if (next) {
     let info = null;
@@ -75,6 +84,7 @@ export async function syncShow(item, show = null) {
       name: info?.name || `Episode ${next.episode}`,
       still: info?.still_path || null,
       airDate: info?.air_date || null,
+      rewatch: !!item.rewatch,
     };
   } else {
     item.next = null;
@@ -119,7 +129,65 @@ export async function markEpisodeWatched(item, season, episode, show = null) {
 
 export async function markNextWatched(item) {
   if (!item.next) return item;
+  if (item.rewatch) {
+    await markRewatched(item, [[item.next.season, item.next.episode]], true);
+    return item;
+  }
   return markEpisodeWatched(item, item.next.season, item.next.episode);
+}
+
+// ---- Rewatching ----
+
+export const rewatchSet = item => new Set(item?.rewatch?.done || []);
+
+// Full watch-throughs shown to the user (1 once anything has been watched)
+export const timesWatched = item => item?.timesWatched || (item?.watchedCount > 0 ? 1 : 0);
+
+export async function startRewatch(item, show = null) {
+  item.rewatch = { startedAt: new Date().toISOString(), done: [] };
+  return syncShow(item, show);
+}
+
+export async function stopRewatch(item, show = null) {
+  item.rewatch = null;
+  return syncShow(item, show);
+}
+
+// Mark (on=true) or unmark episodes in the current rewatch.
+// Each rewatched episode's `plays` goes up by one (down again if unmarked).
+// When every aired episode is done the rewatch completes:
+// timesWatched + 1 and rewatch mode ends. Returns { completed }.
+export async function markRewatched(item, pairs, on, show = null) {
+  show = show || await getShow(item.tmdbId);
+  if (!item.rewatch) item.rewatch = { startedAt: new Date().toISOString(), done: [] };
+  const done = new Set(item.rewatch.done);
+  const now = new Date().toISOString();
+
+  for (const [s, e] of pairs) {
+    const id = epId(item.tmdbId, s, e);
+    if (on === done.has(id)) continue;
+    const rec = await getEpisode(id);
+    if (on) {
+      done.add(id);
+      await putEpisode(rec
+        ? { ...rec, plays: (rec.plays || 1) + 1, lastWatchedAt: now }
+        : { id, mediaId: item.id, season: s, episode: e, watchedAt: now, plays: 1 });
+    } else {
+      done.delete(id);
+      if (rec && (rec.plays || 1) > 1) await putEpisode({ ...rec, plays: rec.plays - 1 });
+    }
+  }
+  item.rewatch.done = [...done];
+
+  const { next } = findNextEpisode(show, done);
+  let completed = false;
+  if (!next && done.size > 0) {
+    item.timesWatched = timesWatched(item) + 1;
+    item.rewatch = null;
+    completed = true;
+  }
+  await syncShow(item, show);
+  return { completed };
 }
 
 // ---- Adding to the library ----

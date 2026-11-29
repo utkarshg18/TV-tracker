@@ -10,15 +10,21 @@ export function computeStats(media, episodes) {
   const movies = media.filter(m => m.type === 'movie' && m.status === 'watched');
   const runtimeOf = new Map(tv.map(m => [m.id, m.runtime || 40]));
 
-  // Episode time uses each show's own runtime (default 40 min)
-  const tvMinutes = episodes.reduce((sum, ep) => sum + (runtimeOf.get(ep.mediaId) || 40), 0);
+  // Episode time uses each show's own runtime (default 40 min), counting
+  // every play — rewatched episodes count once per watch
+  const plays = ep => Math.max(1, ep.plays || 1);
+  const totalPlays = episodes.reduce((n, ep) => n + plays(ep), 0);
+  const tvMinutes = episodes.reduce((sum, ep) => sum + (runtimeOf.get(ep.mediaId) || 40) * plays(ep), 0);
   // Movie time counts every viewing (default 100 min)
   const movieViews = movies.reduce((n, m) => n + Math.max(1, m.watchHistory?.length || 0), 0);
   const movieMinutes = movies.reduce((sum, m) => sum + (m.runtime || 100) * Math.max(1, m.watchHistory?.length || 0), 0);
 
   const rated = tv.filter(m => m.rating);
   return {
-    episodes: episodes.length,
+    episodes: totalPlays,               // every episode watch, rewatches included
+    uniqueEpisodes: episodes.length,
+    rewatchedEpisodes: totalPlays - episodes.length,
+    showsRewatched: tv.filter(m => (m.timesWatched || 1) > 1).length,
     shows: tv.filter(m => m.status !== 'dropped').length,
     finished: tv.filter(m => m.status === 'finished').length,
     movies: movies.length,
@@ -75,7 +81,9 @@ export async function renderStats(el) {
         <div class="stat-label">TV time</div>
         <div class="stat-value">${tvT.months} <small style="font-size:.9rem">months</small> ${tvT.days} <small style="font-size:.9rem">days</small> ${tvT.hours} <small style="font-size:.9rem">hours</small></div>
       </div>
-      <div class="stat-card"><div class="stat-value">${s.episodes.toLocaleString()}</div><div class="stat-label">Episodes watched</div></div>
+      <div class="stat-card"><div class="stat-value">${s.episodes.toLocaleString()}</div><div class="stat-label">Episodes watched (incl. rewatches)</div></div>
+      <div class="stat-card"><div class="stat-value">${s.rewatchedEpisodes.toLocaleString()}</div><div class="stat-label">Episode rewatches</div></div>
+      <div class="stat-card"><div class="stat-value">${s.showsRewatched}</div><div class="stat-label">Shows rewatched</div></div>
       <div class="stat-card"><div class="stat-value">${s.shows}</div><div class="stat-label">Shows tracked</div></div>
       <div class="stat-card"><div class="stat-value">${s.finished}</div><div class="stat-label">Shows finished</div></div>
       <div class="stat-card"><div class="stat-value">${s.avgRating}</div><div class="stat-label">Average show rating</div></div>
